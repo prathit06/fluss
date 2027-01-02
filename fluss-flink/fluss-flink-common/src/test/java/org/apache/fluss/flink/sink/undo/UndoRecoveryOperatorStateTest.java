@@ -134,6 +134,29 @@ public class UndoRecoveryOperatorStateTest extends FlinkTestBase {
     }
 
     @Test
+    void testStatelessRestartKeepsCheckpointedWrites() throws Exception {
+        AggTable table = createAggTable("reuse_after_checkpoint", 1);
+        upsert(table.tablePath, 1, 10L);
+        String producerId = uniqueProducerId("reuse-after-checkpoint");
+
+        // First job: starts without state, writes, completes a checkpoint and stops.
+        try (UndoOperatorHarness first = createHarness(table, producerId)) {
+            first.open();
+            upsert(table.tablePath, 1, 7L);
+            first.snapshot(1L, 1L);
+            first.notifyOfCompletedCheckpoint(1L);
+            assertThat(admin.getProducerOffsets(producerId).get()).isNull();
+        }
+        assertThat(lookupValue(table.tablePath, 1)).isEqualTo(17L);
+
+        // Second job: starts without state, same producer ID.
+        try (UndoOperatorHarness second = createHarness(table, producerId)) {
+            second.open();
+        }
+        assertThat(lookupValue(table.tablePath, 1)).isEqualTo(17L);
+    }
+
+    @Test
     void testV1StateMigratesToV2OnNextCheckpoint() throws Exception {
         AggTable table = createAggTable("v1_migration", 1);
         UpsertResult write = upsert(table.tablePath, 1, 10L);

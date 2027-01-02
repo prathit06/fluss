@@ -174,16 +174,6 @@ public class UndoRecoveryOperator<IN> extends AbstractStreamOperator<IN>
     /** Flag indicating whether the producer offsets have been deleted after first checkpoint. */
     private transient boolean producerOffsetsDeleted;
 
-    /**
-     * Flag indicating whether this operator was restored from a checkpoint.
-     *
-     * <p>This is used to determine whether to delete producer offsets after the first checkpoint.
-     * Producer offsets should only be deleted when we're recovering from a checkpoint, not when
-     * starting fresh. This ensures that if the job fails before the first checkpoint, the producer
-     * offsets are still available for recovery on the next restart.
-     */
-    private transient boolean restoredFromCheckpoint;
-
     /** The subtask index of this operator instance. */
     private transient int subtaskIndex;
 
@@ -266,7 +256,6 @@ public class UndoRecoveryOperator<IN> extends AbstractStreamOperator<IN>
         parallelism = RuntimeContextAdapter.getNumberOfParallelSubtasks(runtimeContext);
         subtaskIndex = RuntimeContextAdapter.getIndexOfThisSubtask(runtimeContext);
         producerOffsetsDeleted = false;
-        restoredFromCheckpoint = context.isRestored();
         resolvedTableId = null;
 
         // Step 1: Get Union List State
@@ -472,17 +461,9 @@ public class UndoRecoveryOperator<IN> extends AbstractStreamOperator<IN>
     /**
      * Called when a checkpoint is completed successfully.
      *
-     * <p>This method triggers producer offset cleanup after the first successful checkpoint, but
-     * ONLY when the operator was restored from a checkpoint. This is critical for the producer
-     * offset recovery scenario:
-     *
-     * <ul>
-     *   <li>If starting fresh (no checkpoint): Do NOT delete producer offsets. They are needed for
-     *       recovery if the job fails before the next checkpoint.
-     *   <li>If restored from checkpoint: Delete producer offsets after the first successful
-     *       checkpoint. The checkpoint state now contains the recovery offsets, so producer offsets
-     *       are no longer needed.
-     * </ul>
+     * <p>This method triggers producer offset cleanup after the first successful checkpoint,
+     * whether or not the operator was restored from a checkpoint. The checkpoint state now contains
+     * the recovery offsets, so producer offsets are no longer needed.
      *
      * @param checkpointId the ID of the completed checkpoint
      * @throws Exception if cleanup fails
@@ -492,15 +473,15 @@ public class UndoRecoveryOperator<IN> extends AbstractStreamOperator<IN>
         super.notifyCheckpointComplete(checkpointId);
 
         LOG.info(
-                "Checkpoint {} completed for subtask {} (restoredFromCheckpoint={}, bucketOffsets={})",
+                "Checkpoint {} completed for subtask {} (bucketOffsets={})",
                 checkpointId,
                 subtaskIndex,
-                restoredFromCheckpoint,
                 bucketOffsets);
 
-        // Only delete producer offsets if we were restored from a checkpoint.
-        // If starting fresh, keep producer offsets for potential recovery on failure.
-        if (restoredFromCheckpoint && bucketOffsets != null && !bucketOffsets.isEmpty()) {
+        // A completed checkpoint supersedes the registered producer offsets: a later failure
+        // restores from the checkpoint. Keeping them would let a later start without state and
+        // with the same producer ID undo writes that are already checkpointed.
+        if (bucketOffsets != null && !bucketOffsets.isEmpty()) {
             deleteProducerOffsetsIfNeeded();
         }
     }

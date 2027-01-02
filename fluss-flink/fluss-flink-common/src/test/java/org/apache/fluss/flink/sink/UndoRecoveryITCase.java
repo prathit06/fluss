@@ -675,7 +675,7 @@ abstract class UndoRecoveryITCase {
 
         // Phase 1: Write dirty data via DataStream API with the same producerId, cancel without
         // checkpoint
-        JobClient dirtyJob = startBoundedJob(tablePath, producerId, null, 5, 1, false);
+        JobClient dirtyJob = startBoundedJob(tablePath, producerId, null, 5, 1, false, false);
 
         // Wait for dirty data to be written
         long dirtySum = 5 * VALUE_PER_RECORD; // 50
@@ -956,6 +956,19 @@ abstract class UndoRecoveryITCase {
                 DEFAULT_DB, tableName, bucketNum);
     }
 
+    /** Starts a bounded streaming job with checkpointing enabled. */
+    private JobClient startBoundedJob(
+            TablePath tablePath,
+            @Nullable String producerId,
+            @Nullable String savepointPath,
+            int maxRecords,
+            int parallelism,
+            boolean multiKey)
+            throws Exception {
+        return startBoundedJob(
+                tablePath, producerId, savepointPath, maxRecords, parallelism, multiKey, true);
+    }
+
     /**
      * Unified method to start a bounded streaming job.
      *
@@ -966,6 +979,7 @@ abstract class UndoRecoveryITCase {
      * @param maxRecords max records to emit (per key if multiKey)
      * @param parallelism job parallelism
      * @param multiKey if true, emit to keys 1,2,3 in round-robin
+     * @param enableCheckpointing if true, checkpoint every second
      */
     private JobClient startBoundedJob(
             TablePath tablePath,
@@ -973,7 +987,8 @@ abstract class UndoRecoveryITCase {
             @Nullable String savepointPath,
             int maxRecords,
             int parallelism,
-            boolean multiKey)
+            boolean multiKey,
+            boolean enableCheckpointing)
             throws Exception {
 
         Configuration conf = new Configuration();
@@ -983,7 +998,9 @@ abstract class UndoRecoveryITCase {
 
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment(conf);
         env.setParallelism(parallelism);
-        env.enableCheckpointing(1000);
+        if (enableCheckpointing) {
+            env.enableCheckpointing(1000);
+        }
 
         CountingSource source =
                 multiKey
