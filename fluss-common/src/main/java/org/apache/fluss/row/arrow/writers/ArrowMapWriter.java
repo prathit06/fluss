@@ -65,6 +65,14 @@ public class ArrowMapWriter extends ArrowFieldWriter {
     }
 
     @Override
+    public void write(int rowIndex, DataGetters getters, int ordinal, boolean handleSafe) {
+        super.write(rowIndex, getters, ordinal, handleSafe);
+        // ListVector#setNull does not advance lastSet, so without this each NULL fills the
+        // offsets again from the last non-NULL row.
+        ((MapVector) fieldVector).setLastSet(rowIndex);
+    }
+
+    @Override
     public void reset() {
         super.reset();
         keyWriter.reset();

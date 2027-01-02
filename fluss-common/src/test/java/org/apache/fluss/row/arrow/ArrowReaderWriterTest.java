@@ -32,6 +32,7 @@ import org.apache.fluss.row.columnar.ColumnarRow;
 import org.apache.fluss.shaded.arrow.org.apache.arrow.memory.BufferAllocator;
 import org.apache.fluss.shaded.arrow.org.apache.arrow.memory.RootAllocator;
 import org.apache.fluss.shaded.arrow.org.apache.arrow.vector.VectorSchemaRoot;
+import org.apache.fluss.shaded.arrow.org.apache.arrow.vector.complex.ListVector;
 import org.apache.fluss.types.DataType;
 import org.apache.fluss.types.DataTypes;
 import org.apache.fluss.types.RowType;
@@ -405,6 +406,111 @@ class ArrowReaderWriterTest {
                     assertThat(row.getMap(1).valueArray().getInt(j)).isEqualTo(key * 2);
                 }
             }
+        }
+    }
+
+    /**
+     * Tests that a NULL array advances the last set index of the list vector. Otherwise each NULL
+     * in a run of NULL arrays fills the offsets again from the last non-NULL row.
+     */
+    @Test
+    void testArrayWriterWithNullArrays() throws IOException {
+        verifyRunOfNulls(
+                DataTypes.ARRAY(DataTypes.INT()), GenericArray.of(1, 2), GenericArray.of(3, 4, 5));
+    }
+
+    /** Same as {@link #testArrayWriterWithNullArrays()}, but for a map column. */
+    @Test
+    void testMapWriterWithNullMaps() throws IOException {
+        verifyRunOfNulls(
+                DataTypes.MAP(DataTypes.INT(), DataTypes.INT()),
+                GenericMap.of(1, 10),
+                GenericMap.of(2, 20, 3, 30));
+    }
+
+    /** Same as {@link #testArrayWriterWithNullArrays()}, but for NULL arrays inside an array. */
+    @Test
+    void testArrayWriterWithNullNestedArrays() throws IOException {
+        RowType rowType =
+                DataTypes.ROW(
+                        DataTypes.FIELD("id", DataTypes.INT()),
+                        DataTypes.FIELD("arr", DataTypes.ARRAY(DataTypes.ARRAY(DataTypes.INT()))));
+        List<InternalRow> rows =
+                Arrays.asList(
+                        GenericRow.of(0, GenericArray.of(GenericArray.of(1, 2), null, null)),
+                        GenericRow.of(1, GenericArray.of(null, GenericArray.of(3))));
+
+        try (BufferAllocator allocator = new RootAllocator(Long.MAX_VALUE);
+                VectorSchemaRoot root =
+                        VectorSchemaRoot.create(ArrowUtils.toArrowSchema(rowType), allocator);
+                ArrowWriterPool provider = new ArrowWriterPool(allocator);
+                ArrowWriter writer =
+                        provider.getOrCreateWriter(
+                                1L, 1, Integer.MAX_VALUE, rowType, NO_COMPRESSION)) {
+            writer.writeRow(rows.get(0));
+            ListVector outer = (ListVector) writer.root.getVector(1);
+            assertThat(((ListVector) outer.getDataVector()).getLastSet()).isEqualTo(2);
+
+            writer.writeRow(rows.get(1));
+            assertReadBack(writer, root, allocator, rowType, rows);
+        }
+    }
+
+    /** Writes a non-NULL value, a run of NULLs and a non-NULL value into one batch. */
+    private static void verifyRunOfNulls(DataType type, Object first, Object last)
+            throws IOException {
+        RowType rowType =
+                DataTypes.ROW(DataTypes.FIELD("id", DataTypes.INT()), DataTypes.FIELD("col", type));
+        List<InternalRow> rows =
+                Arrays.asList(
+                        GenericRow.of(0, first),
+                        GenericRow.of(1, null),
+                        GenericRow.of(2, null),
+                        GenericRow.of(3, null),
+                        GenericRow.of(4, last));
+
+        try (BufferAllocator allocator = new RootAllocator(Long.MAX_VALUE);
+                VectorSchemaRoot root =
+                        VectorSchemaRoot.create(ArrowUtils.toArrowSchema(rowType), allocator);
+                ArrowWriterPool provider = new ArrowWriterPool(allocator);
+                ArrowWriter writer =
+                        provider.getOrCreateWriter(
+                                1L, 1, Integer.MAX_VALUE, rowType, NO_COMPRESSION)) {
+            for (int i = 0; i < 4; i++) {
+                writer.writeRow(rows.get(i));
+            }
+            assertThat(((ListVector) writer.root.getVector(1)).getLastSet()).isEqualTo(3);
+
+            writer.writeRow(rows.get(4));
+            assertReadBack(writer, root, allocator, rowType, rows);
+        }
+    }
+
+    private static void assertReadBack(
+            ArrowWriter writer,
+            VectorSchemaRoot root,
+            BufferAllocator allocator,
+            RowType rowType,
+            List<InternalRow> expected)
+            throws IOException {
+        AbstractPagedOutputView pagedOutputView =
+                new ManagedPagedOutputView(new TestingMemorySegmentPool(64 * 1024));
+        int size =
+                writer.serializeToOutputView(
+                        pagedOutputView, recordBatchHeaderSize(CURRENT_LOG_MAGIC_VALUE));
+        MemorySegment segment =
+                MemorySegment.allocateHeapMemory(Math.max(size, writer.estimatedSizeInBytes()));
+        pagedOutputView
+                .getCurrentSegment()
+                .copyTo(recordBatchHeaderSize(CURRENT_LOG_MAGIC_VALUE), segment, 0, size);
+
+        ArrowReader reader =
+                ArrowUtils.createArrowReader(segment, 0, size, root, allocator, rowType);
+        assertThat(reader.getRowCount()).isEqualTo(expected.size());
+        for (int i = 0; i < expected.size(); i++) {
+            ColumnarRow row = reader.read(i);
+            row.setRowId(i);
+            assertThatRow(row).withSchema(rowType).isEqualTo(expected.get(i));
         }
     }
 }

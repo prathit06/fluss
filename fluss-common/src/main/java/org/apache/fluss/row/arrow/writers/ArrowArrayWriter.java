@@ -53,6 +53,14 @@ public class ArrowArrayWriter extends ArrowFieldWriter {
         listVector.endValue(rowIndex, array.size());
     }
 
+    @Override
+    public void write(int rowIndex, DataGetters getters, int ordinal, boolean handleSafe) {
+        super.write(rowIndex, getters, ordinal, handleSafe);
+        // ListVector#setNull does not advance lastSet, so without this each NULL fills the
+        // offsets again from the last non-NULL row.
+        ((ListVector) fieldVector).setLastSet(rowIndex);
+    }
+
     /** Resets the offset counter for reuse. */
     @Override
     public void reset() {
